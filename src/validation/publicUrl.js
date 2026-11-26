@@ -47,3 +47,35 @@ export function isSafePublicUrl(value) {
 export function normalizePublicUrl(value) {
   return isSafePublicUrl(value) ? value.trim() : "";
 }
+
+/** @typedef {{label: string, url: string}} LabelledPublicLink */
+
+function isSafeAbsolutePublicUrl(value) {
+  return typeof value === "string" && /^https?:\/\/[^/?#\s]+/i.test(value.trim()) && isSafePublicUrl(value);
+}
+
+/** @returns {LabelledPublicLink[]} Valid labelled HTTP(S) links in their supplied order. */
+export function normalizeLabelledPublicLinks(value) {
+  if (!Array.isArray(value)) return [];
+
+  return value
+    .filter((link) => typeof link?.label === "string" && link.label.trim() && isSafeAbsolutePublicUrl(link.url))
+    .map(({ label, url }) => ({ label: label.trim(), url: url.trim() }));
+}
+
+export function validateLabelledPublicLinks(value, path, errors) {
+  if (!Array.isArray(value)) {
+    errors.push(`${path} must be an array of labelled URLs.`);
+    return;
+  }
+
+  value.forEach((link, index) => {
+    const linkPath = `${path}[${index}]`;
+    if (typeof link?.label !== "string" || !link.label.trim()) {
+      errors.push(`${linkPath}.label must be a non-empty string.`);
+    }
+    if (!isSafeAbsolutePublicUrl(link?.url)) {
+      errors.push(`${linkPath}.url must be an absolute HTTP(S) URL without credentials.`);
+    }
+  });
+}

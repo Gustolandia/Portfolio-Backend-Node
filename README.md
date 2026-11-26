@@ -11,6 +11,7 @@ Small Netlify Functions backend for a React academic portfolio website. It serve
 - [Portfolio Payload Contract](#portfolio-payload-contract)
 - [Academic Metadata And Placement](#academic-metadata-and-placement)
 - [Author Profile Links](#author-profile-links)
+- [Research People](#research-people)
 - [Project Layout](#project-layout)
 - [Maintenance Tools](#maintenance-tools)
 - [Environment Variables](#environment-variables)
@@ -192,7 +193,7 @@ Both public and admin data endpoints return one complete portfolio payload:
 Jobs are normalized to these fields only:
 
 ```text
-id, category, featuredOrder?, title, company, location, start, end, imageUrls, imageTitles, imageDescriptions, imageBackupDescriptions, duties, skills, mapLocation
+id, category, featuredOrder?, title, company, location, start, end, imageUrls, imageTitles, imageDescriptions, imageBackupDescriptions, duties, skills, mapLocation, people?
 ```
 
 Education entries are normalized to these fields only:
@@ -204,7 +205,7 @@ status, programme?, degree, institution, location, grade, start, end, imageUrls,
 Projects are normalized to these fields only:
 
 ```text
-id, category, collections, featuredOrder?, outputType, status, contribution, relatedRoleIds, authors, authorProfiles?, name, dateOfCompletion, description, imageUrls, imageTitles, imageDescriptions, imageBackupDescriptions, affiliations, collaborators, skills, links, linksTitles, linksDescriptions, linksBackupDescriptions
+id, category, collections, featuredOrder?, outputType, status, contribution, relatedRoleIds, authors, authorProfiles?, name, dateOfCompletion, description, imageUrls, imageTitles, imageDescriptions, imageBackupDescriptions, affiliations, collaborators, skills, links, linksTitles, linksDescriptions, linksBackupDescriptions, people?
 ```
 
 Missing string fields become `""`, missing array fields become `[]`, and unsupported rich-item fields are discarded. Jobs and education are sorted by latest `end` date first, falling back to `start`. Projects are sorted by latest `dateOfCompletion` first.
@@ -231,7 +232,7 @@ links[index]     <-> linksDescriptions[index] <-> linksBackupDescriptions[index]
 
 ## Academic Metadata And Placement
 
-`profile` and `research` are returned by both data endpoints. Their string fields default to `""` and their string-array fields default to `[]` when an object is explicitly supplied. `profile.researchInterests`, `research.thesisQuestions`, and `research.thesisMethods` are ordered string arrays; all other fields in these two objects are strings. `research.thesisStatus` uses the enum below. Unknown fields are discarded. On normalization, explicit `null` for either singleton object produces empty fields; only `undefined`/an absent object receives legacy defaults. Admin PUT still requires any supplied singleton value to be an object, so clients should normalize nulls to empty objects before saving.
+`profile` and `research` are returned by both data endpoints. Their string fields default to `""` and their string-array fields default to `[]` when an object is explicitly supplied. `profile.researchInterests`, `research.thesisQuestions`, and `research.thesisMethods` are ordered string arrays. `research.thesisPeople` is an optional list of structured credits described under [Research People](#research-people). `research.thesisStatus` uses the enum below. Unknown fields are discarded. On normalization, explicit `null` for either singleton object produces empty fields; only `undefined`/an absent object receives legacy defaults. Admin PUT still requires any supplied singleton value to be an object, so clients should normalize nulls to empty objects before saving.
 
 The four legacy top-level sections (`pages`, `jobs`, `education`, `projects`) remain required for PUT. Older clients may omit `profile` or `research`: the service retains any stored object, or uses the approved legacy defaults if no object exists yet. Explicit objects replace ordinary fields with normalized values. Compatibility exceptions retain omitted `profile.academicStatus`, `profile.availability`, and `research.thesisSupervisor`, even inside `{}`; send each field as `""` to clear it. Explicit empty strings never restore default text on a later GET/save. Supplied non-object metadata and non-string/string-array fields return 400.
 
@@ -443,6 +444,45 @@ Release the backward-compatible backend before enabling author link editing
 in the frontend. The schema works with existing stored data and requires no
 Redis migration or environment settings. Verify the new release with a
 public read and compare the legacy payload with the pre-release read.
+
+## Research People
+
+Use optional `jobs[].people`, `projects[].people` and `research.thesisPeople`
+to credit supervisors and direct collaborators on the specific work they
+contributed to. Each field uses the same ordered array.
+
+```json
+[
+  {
+    "name": "Example Researcher",
+    "role": "Supervisor",
+    "context": "Reflectometry",
+    "links": [
+      { "label": "University profile", "url": "https://example.org/profile" },
+      { "label": "Personal site", "url": "https://example.org/research" }
+    ]
+  }
+]
+```
+
+`name` is a nonempty string. `role` and `context` are display strings and
+may be empty when that detail is unavailable. A person can have separate
+entries for different work or roles. Supply `links: []` to credit a person
+without a public link. Each link requires a
+nonempty label and an absolute HTTP(S) URL without credentials, backslashes,
+or control characters. The API trims text and preserves both entry and link
+order. GET drops invalid links from stored data and omits empty people fields.
+
+Public GET, admin GET and successful admin PUT return these fields when
+populated. Admin PUT replaces each supplied list. Send an empty array to
+clear a list. Omission retains the thesis list, and retains job or project
+lists by stable record ID. An ID-less job or project save must supply
+`people` explicitly when credits are already stored in that section.
+
+The legacy `research.thesisSupervisor`, `projects[].authors`,
+`projects[].authorProfiles` and `projects[].collaborators` fields keep their
+own values and save rules. The API creates credits only from explicit
+structured input. Deployment requires no content migration.
 
 ## Project Layout
 

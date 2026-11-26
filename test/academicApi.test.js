@@ -382,3 +382,137 @@ test("GET filters malformed stored profile data while preserving the byline and 
   assert.deepEqual(getStored(), initial);
   assert.equal(writes.length, 0);
 });
+
+const researchPerson = {
+  name: "Example Researcher", role: "Supervisor", context: "Signal analysis",
+  links: [
+    { label: "University profile", url: "https://university.example.org/researcher" },
+    { label: "Personal page", url: "http://researcher.example.org/" }
+  ]
+};
+
+test("people credits round-trip on jobs, projects and the thesis alongside legacy metadata", async () => {
+  const { admin, publicHandler, event, getStored } = await setup({
+    jobs: [{ id: "lab-role", title: "Research placement", company: "Lab", start: "2024" },
+      { id: "other-role", title: "Other placement", company: "Lab", start: "2023" }],
+    projects: [{
+      id: "report", name: "Research report", authors: ["Report Author"], collaborators: ["Report Contributor"],
+      authorProfiles: [{ name: "Report Author", links: [{ label: "Website", url: "https://example.org/author" }] }]
+    }],
+    research: { thesisSupervisor: "Legacy Thesis Supervisor" }
+  });
+  const original = JSON.parse((await admin(event("GET"))).body);
+  const expected = structuredClone(original);
+  expected.jobs[0].people = [
+    researchPerson,
+    { ...researchPerson, context: "Instrument commissioning", links: [] }
+  ];
+  expected.projects[0].people = [{ ...researchPerson, role: "Direct collaborator", context: "" }];
+  expected.research.thesisPeople = [{ ...researchPerson, name: "Legacy Thesis Supervisor", context: "Thesis" }];
+  const request = structuredClone(expected);
+  Object.assign(request.jobs[0].people[0], {
+    name: " Example Researcher ", role: " Supervisor ", context: " Signal analysis ", privateNote: "omit"
+  });
+  request.jobs[0].people[0].links[0] = {
+    label: " University profile ", url: " https://university.example.org/researcher ", privateId: "omit"
+  };
+
+  const saved = await admin(event("PUT", request));
+  assert.equal(saved.statusCode, 200);
+  assert.deepEqual(JSON.parse(saved.body), expected);
+  assert.deepEqual(getStored(), expected);
+  assert.deepEqual(JSON.parse((await admin(event("GET"))).body), expected);
+  assert.deepEqual(JSON.parse((await publicHandler({ httpMethod: "GET" })).body), expected);
+});
+
+test("legacy saves preserve people by stable ID and on the thesis, while explicit empty arrays clear", async () => {
+  const { admin, event, writes } = await setup({
+    jobs: [{ id: "lab-role", title: "Placement", people: [researchPerson] }],
+    projects: [{ id: "report", name: "Report", people: [researchPerson] }],
+    research: { thesisSupervisor: "Example Researcher", thesisPeople: [researchPerson] }
+  });
+  const original = JSON.parse((await admin(event("GET"))).body);
+  const legacy = structuredClone(original);
+  delete legacy.jobs[0].people;
+  delete legacy.projects[0].people;
+  delete legacy.research.thesisPeople;
+  delete legacy.research.thesisSupervisor;
+  legacy.jobs[0].title = "Renamed role";
+  legacy.projects[0].name = "Renamed report";
+  legacy.research.thesisTitle = "Renamed thesis";
+  const expected = structuredClone(original);
+  expected.jobs[0].title = legacy.jobs[0].title;
+  expected.projects[0].name = legacy.projects[0].name;
+  expected.research.thesisTitle = legacy.research.thesisTitle;
+
+  const retained = await admin(event("PUT", legacy));
+  assert.equal(retained.statusCode, 200);
+  assert.deepEqual(JSON.parse(retained.body), expected);
+  const noResearch = structuredClone(legacy);
+  delete noResearch.research;
+  const retainedResearch = await admin(event("PUT", noResearch));
+  assert.equal(retainedResearch.statusCode, 200);
+  assert.deepEqual(JSON.parse(retainedResearch.body), expected);
+
+  for (const section of ["jobs", "projects"]) {
+    const idless = structuredClone(legacy);
+    delete idless[section][0].id;
+    const rejected = await admin(event("PUT", idless));
+    assert.equal(rejected.statusCode, 400);
+    assert.match(rejected.body, /people credits require stable IDs/);
+  }
+  assert.equal(writes.length, 2);
+
+  legacy.jobs[0].people = [];
+  legacy.projects[0].people = [];
+  legacy.research.thesisPeople = [];
+  const cleared = await admin(event("PUT", legacy));
+  assert.equal(cleared.statusCode, 200);
+  delete expected.jobs[0].people;
+  delete expected.projects[0].people;
+  delete expected.research.thesisPeople;
+  assert.deepEqual(JSON.parse(cleared.body), expected);
+});
+
+test("invalid people credits produce field-specific errors and never write", async () => {
+  const { admin, event, writes } = await setup();
+  const original = JSON.parse((await admin(event("GET"))).body);
+  const job = original.jobs[0];
+  const project = original.projects[0];
+  const research = original.research;
+  const invalidRequests = [
+    [{ jobs: [{ ...job, people: null }] }, "jobs[0].people must be an array"],
+    [{ projects: [{ ...project, people: [{ ...researchPerson, name: "" }] }] }, "projects[0].people[0].name"],
+    [{ research: { ...research, thesisPeople: [{ ...researchPerson, role: 1 }] } }, "research.thesisPeople[0].role"],
+    [{ jobs: [{ ...job, people: [{ ...researchPerson, context: null }] }] }, "jobs[0].people[0].context"],
+    [{ projects: [{ ...project, people: [{ ...researchPerson, links: null }] }] }, "projects[0].people[0].links"],
+    [{ projects: [{ ...project, people: [{ ...researchPerson, links: [{ label: "", url: "https://example.org" }] }] }] },
+      "projects[0].people[0].links[0].label"],
+    ...["javascript:alert(1)", "/profile", "//example.org", "https://name:pass@example.org"].map(url => [
+      { research: { ...research, thesisPeople: [{ ...researchPerson, links: [{ label: "Page", url }] }] } },
+      "research.thesisPeople[0].links[0].url"
+    ])
+  ];
+  for (const [changes, error] of invalidRequests) {
+    const response = await admin(event("PUT", { ...original, ...changes }));
+    assert.equal(response.statusCode, 400);
+    assert.ok(JSON.parse(response.body).details.some(detail => detail.startsWith(error)));
+  }
+  assert.equal(writes.length, 0);
+});
+
+test("GET drops incomplete people credits and unsafe links without writing", async () => {
+  const { publicHandler, writes } = await setup({
+    jobs: [{ title: "Placement", people: [null, { ...researchPerson, name: "" }, {
+      ...researchPerson, context: null, links: [{ label: "Unsafe", url: "data:text/plain,test" }]
+    }] }],
+    projects: [{ name: "Report", people: [] }],
+    research: { thesisSupervisor: "Plain text supervisor" }
+  });
+  const body = JSON.parse((await publicHandler({ httpMethod: "GET" })).body);
+  assert.deepEqual(body.jobs[0].people, [{ ...researchPerson, context: "", links: [] }]);
+  assert.equal(Object.hasOwn(body.projects[0], "people"), false);
+  assert.equal(Object.hasOwn(body.research, "thesisPeople"), false);
+  assert.equal(body.research.thesisSupervisor, "Plain text supervisor");
+  assert.equal(writes.length, 0);
+});

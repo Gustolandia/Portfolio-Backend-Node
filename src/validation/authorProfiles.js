@@ -1,6 +1,6 @@
-import { isSafePublicUrl } from "./publicUrl.js";
+import { normalizeLabelledPublicLinks, validateLabelledPublicLinks } from "./publicUrl.js";
 
-/** @typedef {{name: string, links: {label: string, url: string}[]}} AuthorProfile */
+/** @typedef {{name: string, links: import('./publicUrl.js').LabelledPublicLink[]}} AuthorProfile */
 
 function trimmedString(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -8,10 +8,6 @@ function trimmedString(value) {
 
 function authorNames(authors) {
   return new Set(Array.isArray(authors) ? authors.map(trimmedString).filter(Boolean) : []);
-}
-
-function isAuthorProfileUrl(value) {
-  return /^https?:\/\/[^/?#\s]+/i.test(trimmedString(value)) && isSafePublicUrl(value);
 }
 
 /**
@@ -27,11 +23,9 @@ export function normalizeAuthorProfiles(value, authors) {
   const linksByName = new Map();
   for (const profile of value) {
     const name = trimmedString(profile?.name);
-    if (!names.has(name) || !Array.isArray(profile.links)) continue;
+    if (!names.has(name)) continue;
 
-    const links = profile.links
-      .filter((link) => trimmedString(link?.label) && isAuthorProfileUrl(link?.url))
-      .map(({ label, url }) => ({ label: label.trim(), url: url.trim() }));
+    const links = normalizeLabelledPublicLinks(profile.links);
     if (links.length) {
       linksByName.set(name, [...(linksByName.get(name) ?? []), ...links]);
     }
@@ -66,18 +60,6 @@ export function validateAuthorProfiles(value, authors, path, errors) {
     }
     if (name) seenNames.add(name);
 
-    if (!Array.isArray(profile?.links)) {
-      errors.push(`${profilePath}.links must be an array of labelled URLs.`);
-      return;
-    }
-    profile.links.forEach((link, linkIndex) => {
-      const linkPath = `${profilePath}.links[${linkIndex}]`;
-      if (!trimmedString(link?.label)) {
-        errors.push(`${linkPath}.label must be a non-empty string.`);
-      }
-      if (!isAuthorProfileUrl(link?.url)) {
-        errors.push(`${linkPath}.url must be an absolute HTTP(S) URL without credentials.`);
-      }
-    });
+    validateLabelledPublicLinks(profile?.links, `${profilePath}.links`, errors);
   });
 }

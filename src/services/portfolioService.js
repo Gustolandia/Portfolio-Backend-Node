@@ -4,6 +4,7 @@ import { normalizePortfolioData } from "../validation/portfolioData.js";
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const EDITORIAL_PROFILE_FIELDS = Object.freeze(["academicStatus", "availability"]);
+const RETAINED_RESEARCH_FIELDS = Object.freeze(["thesisSupervisor", "thesisPeople"]);
 
 /**
  * Matches an education period without inventing a new public identifier.
@@ -54,6 +55,8 @@ export class PortfolioService {
    * Older clients omitting research.thesisSupervisor retain the stored name;
    * an explicit empty string clears it. Direct service null input normalizes an
    * object to empty fields; HTTP PUT rejects non-object singleton metadata.
+   * Omitted thesisPeople retains the stored list. Omitted job/project people
+   * retains the list by stable ID. Explicit [] clears either kind of list.
    * Omitted academicStatus/availability retain their stored strings. Omitted
    * featuredOrder retains a stored position by stable job/project ID; explicit
    * null clears it. Omitted education programme retains a unique exact original
@@ -75,28 +78,33 @@ export class PortfolioService {
     const source = isObject(portfolioData) ? { ...portfolioData } : {};
     const omittedMetadata = ["profile", "research"].filter((key) => !Object.hasOwn(source, key));
 
-    const omitsProjectField = (field) => Array.isArray(source.projects) &&
-      source.projects.some((project) => isObject(project) && !Object.hasOwn(project, field));
-    const omittedAuthors = omitsProjectField("authors");
-    const omittedAuthorProfiles = omitsProjectField("authorProfiles");
-    const omittedCollections = omitsProjectField("collections");
-    const omittedSupervisor = isObject(source.research) && !Object.hasOwn(source.research, "thesisSupervisor");
+    const omitsRichField = (section, field) => Array.isArray(source[section]) &&
+      source[section].some((row) => isObject(row) && !Object.hasOwn(row, field));
+    const omittedAuthors = omitsRichField("projects", "authors");
+    const omittedAuthorProfiles = omitsRichField("projects", "authorProfiles");
+    const omittedCollections = omitsRichField("projects", "collections");
+    const sectionsOmittingPeople = ["jobs", "projects"].filter((section) => omitsRichField(section, "people"));
+    const omittedResearchFields = isObject(source.research)
+      ? RETAINED_RESEARCH_FIELDS.filter((field) => !Object.hasOwn(source.research, field)) : [];
     const omittedProfileFields = isObject(source.profile)
       ? EDITORIAL_PROFILE_FIELDS.filter((field) => !Object.hasOwn(source.profile, field)) : [];
-    const omittedFeaturedOrder = ["jobs", "projects"].some((section) => Array.isArray(source[section]) &&
-      source[section].some((row) => isObject(row) && !Object.hasOwn(row, "featuredOrder")));
+    const omittedFeaturedOrder = ["jobs", "projects"].some((section) => omitsRichField(section, "featuredOrder"));
     const omittedProgramme = Array.isArray(source.education) &&
       source.education.some((row) => isObject(row) && !Object.hasOwn(row, "programme"));
     const needsStoredMetadata = omittedMetadata.length > 0 || omittedAuthors || omittedAuthorProfiles ||
-      omittedCollections || omittedSupervisor || omittedProfileFields.length > 0 || omittedFeaturedOrder || omittedProgramme;
+      omittedCollections || sectionsOmittingPeople.length > 0 || omittedResearchFields.length > 0 ||
+      omittedProfileFields.length > 0 || omittedFeaturedOrder || omittedProgramme;
     if (needsStoredMetadata) {
       const current = await this.getPortfolioData();
 
       for (const key of omittedMetadata) {
         source[key] = current[key];
       }
-      if (omittedSupervisor) {
-        source.research = { ...source.research, thesisSupervisor: current.research.thesisSupervisor };
+      if (omittedResearchFields.length) {
+        source.research = {
+          ...source.research,
+          ...Object.fromEntries(omittedResearchFields.map((field) => [field, current.research[field]]))
+        };
       }
       if (omittedProfileFields.length) {
         source.profile = {
@@ -146,6 +154,20 @@ export class PortfolioService {
             throw new PortfolioPayloadCompatibilityError("Existing project collections require stable IDs when collections are omitted. Reload with the updated admin editor, or send collections explicitly.");
           }
           return project;
+        });
+      }
+      for (const section of sectionsOmittingPeople) {
+        const peopleById = new Map(current[section].filter((row) => row.people?.length)
+          .map((row) => [row.id, row.people]));
+        if (!peopleById.size) continue;
+
+        source[section] = source[section].map((row) => {
+          if (!isObject(row) || Object.hasOwn(row, "people")) return row;
+          if (peopleById.has(row.id)) return { ...row, people: peopleById.get(row.id) };
+          if (!row.id) {
+            throw new PortfolioPayloadCompatibilityError(`Existing people credits require stable IDs in ${section} when people is omitted. Reload with the updated admin editor.`);
+          }
+          return row;
         });
       }
       if (omittedAuthors || omittedAuthorProfiles) {

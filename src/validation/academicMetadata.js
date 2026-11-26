@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { normalizePublicUrl } from "./publicUrl.js";
+import { normalizeResearchPeople } from "./researchPeople.js";
 import { normalizeResearchLabels } from "../content/skillAliases.js";
 
 export const PROFILE_FIELDS = Object.freeze([
@@ -92,6 +93,7 @@ const METADATA_ARRAY_FIELDS = new Set([
  * @property {'' | 'in-progress' | 'in-preparation' | 'completed'} thesisStatus Explicit thesis status, or unspecified.
  * @property {string} thesisInstitution Explicit institution, or empty.
  * @property {string} thesisSupervisor Explicit public supervisor name, or empty.
+ * @property {import('./researchPeople.js').ResearchPerson[]} [thesisPeople] Ordered thesis credits.
  * @property {string} thesisStart Official thesis start date, or empty.
  * @property {string} thesisEnd Explicit end/submission deadline, not proof of completion, or empty.
  * @property {string[]} thesisQuestions Ordered research questions.
@@ -141,6 +143,8 @@ export function normalizeResearch(value) {
   research.thesisStatus = supportedValue(research.thesisStatus, THESIS_STATUSES, "");
   research.thesisMethods = normalizeResearchLabels(research.thesisMethods);
 
+  const thesisPeople = normalizeResearchPeople(value?.thesisPeople);
+  if (thesisPeople.length) return { ...research, thesisPeople };
   return research;
 }
 

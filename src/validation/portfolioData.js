@@ -13,6 +13,7 @@ import {
 } from "./academicMetadata.js";
 import { isSafePublicUrl, normalizePublicUrl } from "./publicUrl.js";
 import { normalizeAuthorProfiles, validateAuthorProfiles } from "./authorProfiles.js";
+import { normalizeResearchPeople, validateResearchPeople } from "./researchPeople.js";
 import { normalizeSkills } from "../content/skillAliases.js";
 
 export const PAGE_KEYS = Object.freeze([
@@ -38,7 +39,8 @@ export const JOB_FIELDS = Object.freeze([
   "imageBackupDescriptions",
   "duties",
   "skills",
-  "mapLocation"
+  "mapLocation",
+  "people"
 ]);
 
 export const EDUCATION_FIELDS = Object.freeze([
@@ -84,7 +86,8 @@ export const PROJECT_FIELDS = Object.freeze([
   "links",
   "linksTitles",
   "linksDescriptions",
-  "linksBackupDescriptions"
+  "linksBackupDescriptions",
+  "people"
 ]);
 
 const ARRAY_FIELDS = new Set([
@@ -108,7 +111,7 @@ const ARRAY_FIELDS = new Set([
 ]);
 
 const REQUIRED_TOP_LEVEL_KEYS = Object.freeze(["pages", "jobs", "education", "projects"]);
-const OPTIONAL_RICH_FIELDS = new Set(["featuredOrder", "programme", "authorProfiles"]);
+const OPTIONAL_RICH_FIELDS = new Set(["featuredOrder", "programme", "authorProfiles", "people"]);
 const TOP_LEVEL_KEYS = Object.freeze([...REQUIRED_TOP_LEVEL_KEYS, "profile", "research"]);
 const ID_PATTERN = /^[a-z\d][a-z\d._:-]{0,127}$/i;
 const OPEN_ENDED_DATE_VALUES = new Set(["current", "now", "ongoing", "present"]);
@@ -233,10 +236,11 @@ export function normalizeContentArray(value) {
  * Project collections default to [], trim labels, remove blank/duplicate exact
  * labels, and preserve case and first-occurrence order without classification.
  * Author profiles follow byline order and are omitted without valid links.
+ * People are explicit ordered credits scoped to a job or project.
  *
  * @param {unknown} value Candidate rich portfolio item.
  * @param {readonly string[]} allowedFields Field names to keep.
- * @returns {Record<string, string | string[] | number | import('./authorProfiles.js').AuthorProfile[]>} Safe rich item.
+ * @returns {Record<string, string | string[] | number | import('./authorProfiles.js').AuthorProfile[] | import('./researchPeople.js').ResearchPerson[]>} Safe rich item.
  */
 export function normalizeRichItem(value, allowedFields) {
   const source = isObject(value) ? value : {};
@@ -297,11 +301,14 @@ export function normalizeRichItem(value, allowedFields) {
   }
 
   const item = normalizeAcademicItem(source, normalizedItem);
-  if (allowedFields.includes("authorProfiles")) {
-    const authorProfiles = normalizeAuthorProfiles(source.authorProfiles, normalizedItem.authors);
-    if (authorProfiles.length) return { ...item, authorProfiles };
-  }
-  return item;
+  const authorProfiles = allowedFields.includes("authorProfiles")
+    ? normalizeAuthorProfiles(source.authorProfiles, normalizedItem.authors) : [];
+  const people = allowedFields.includes("people") ? normalizeResearchPeople(source.people) : [];
+  return {
+    ...item,
+    ...(authorProfiles.length ? { authorProfiles } : {}),
+    ...(people.length ? { people } : {})
+  };
 }
 
 function parseSortableDate(value) {
@@ -484,6 +491,9 @@ function validateRichMetadata(value, key, errors) {
           (!Number.isSafeInteger(item.featuredOrder) || item.featuredOrder <= 0)) {
         errors.push(`${path}.featuredOrder must be a positive safe integer or null to clear.`);
       }
+      if (Object.hasOwn(item, "people")) {
+        validateResearchPeople(item.people, `${path}.people`, errors);
+      }
     }
 
     if (key === "projects") {
@@ -592,6 +602,9 @@ export function validateCompletePortfolioPayload(value) {
   validateMetadataObject(value, "research", RESEARCH_FIELDS, ["thesisQuestions", "thesisMethods"], errors);
   if (isObject(value.research)) {
     validateEnum(value.research, "thesisStatus", THESIS_STATUSES, "research", errors);
+    if (Object.hasOwn(value.research, "thesisPeople")) {
+      validateResearchPeople(value.research.thesisPeople, "research.thesisPeople", errors);
+    }
   }
   if (isObject(value.profile)) {
     validateUrl(value.profile.cvUrl, "profile.cvUrl", errors);
