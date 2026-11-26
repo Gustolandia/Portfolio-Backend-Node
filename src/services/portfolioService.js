@@ -1,4 +1,5 @@
 import { createPortfolioStore } from "../storage/index.js";
+import { validateAuthorProfiles } from "../validation/authorProfiles.js";
 import { normalizePortfolioData } from "../validation/portfolioData.js";
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -48,6 +49,8 @@ export class PortfolioService {
    * Explicit objects replace fields except for the compatibility omissions below.
    * Omitted existing project authors are retained by stable ID during rollout;
    * unsupported ID-less legacy saves are rejected rather than erasing bylines.
+   * Omitted author profiles are retained by stable ID for names still in the
+   * byline. An explicit empty authorProfiles array clears all links on a project.
    * Older clients omitting research.thesisSupervisor retain the stored name;
    * an explicit empty string clears it. Direct service null input normalizes an
    * object to empty fields; HTTP PUT rejects non-object singleton metadata.
@@ -72,12 +75,11 @@ export class PortfolioService {
     const source = isObject(portfolioData) ? { ...portfolioData } : {};
     const omittedMetadata = ["profile", "research"].filter((key) => !Object.hasOwn(source, key));
 
-    const omittedAuthors = Array.isArray(source.projects) && source.projects.some(
-      (project) => project && typeof project === "object" && !Object.hasOwn(project, "authors")
-    );
-    const omittedCollections = Array.isArray(source.projects) && source.projects.some(
-      (project) => isObject(project) && !Object.hasOwn(project, "collections")
-    );
+    const omitsProjectField = (field) => Array.isArray(source.projects) &&
+      source.projects.some((project) => isObject(project) && !Object.hasOwn(project, field));
+    const omittedAuthors = omitsProjectField("authors");
+    const omittedAuthorProfiles = omitsProjectField("authorProfiles");
+    const omittedCollections = omitsProjectField("collections");
     const omittedSupervisor = isObject(source.research) && !Object.hasOwn(source.research, "thesisSupervisor");
     const omittedProfileFields = isObject(source.profile)
       ? EDITORIAL_PROFILE_FIELDS.filter((field) => !Object.hasOwn(source.profile, field)) : [];
@@ -85,8 +87,8 @@ export class PortfolioService {
       source[section].some((row) => isObject(row) && !Object.hasOwn(row, "featuredOrder")));
     const omittedProgramme = Array.isArray(source.education) &&
       source.education.some((row) => isObject(row) && !Object.hasOwn(row, "programme"));
-    const needsStoredMetadata = omittedMetadata.length > 0 || omittedAuthors || omittedCollections || omittedSupervisor ||
-      omittedProfileFields.length > 0 || omittedFeaturedOrder || omittedProgramme;
+    const needsStoredMetadata = omittedMetadata.length > 0 || omittedAuthors || omittedAuthorProfiles ||
+      omittedCollections || omittedSupervisor || omittedProfileFields.length > 0 || omittedFeaturedOrder || omittedProgramme;
     if (needsStoredMetadata) {
       const current = await this.getPortfolioData();
 
@@ -146,16 +148,33 @@ export class PortfolioService {
           return project;
         });
       }
-      if (omittedAuthors) {
-        const authorsById = new Map(current.projects.map((project) => [project.id, project.authors]));
+      if (omittedAuthors || omittedAuthorProfiles) {
+        const projectsById = new Map(current.projects.map((project) => [project.id, project]));
         const hasBylines = current.projects.some((project) => project.authors.length > 0);
-        source.projects = source.projects.map((project) => {
-          if (!project || typeof project !== "object" || Object.hasOwn(project, "authors")) return project;
-          if (authorsById.has(project.id)) return { ...project, authors: [...authorsById.get(project.id)] };
-          if (hasBylines) {
-            throw new PortfolioPayloadCompatibilityError("Existing project bylines require stable IDs when authors are omitted. Reload with the updated admin editor.");
+        const hasAuthorProfiles = current.projects.some((project) => project.authorProfiles?.length > 0);
+        source.projects = source.projects.map((project, index) => {
+          if (!isObject(project)) return project;
+
+          const stored = projectsById.get(project.id);
+          const updated = { ...project };
+          if (!Object.hasOwn(project, "authors")) {
+            if (!stored && hasBylines) {
+              throw new PortfolioPayloadCompatibilityError("Existing project bylines require stable IDs when authors are omitted. Reload with the updated admin editor.");
+            }
+            updated.authors = stored?.authors ?? [];
+            if (Object.hasOwn(project, "authorProfiles")) {
+              const errors = [];
+              validateAuthorProfiles(project.authorProfiles, updated.authors, `projects[${index}].authorProfiles`, errors);
+              if (errors.length) throw new PortfolioPayloadCompatibilityError(errors.join(" "));
+            }
           }
-          return project;
+          if (!Object.hasOwn(project, "authorProfiles")) {
+            if (!project.id && hasAuthorProfiles) {
+              throw new PortfolioPayloadCompatibilityError("Existing author profiles require stable project IDs when authorProfiles is omitted. Reload with the updated admin editor.");
+            }
+            if (stored?.authorProfiles) updated.authorProfiles = stored.authorProfiles;
+          }
+          return updated;
         });
       }
     }

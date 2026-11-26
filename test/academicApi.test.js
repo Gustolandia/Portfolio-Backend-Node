@@ -11,8 +11,8 @@ import { DEFAULT_PORTFOLIO_DATA_PATH } from "../src/storage/jsonPortfolioStore.j
 
 const origin = "http://localhost:3000";
 
-async function setup() {
-  let stored = { jobs: [{ title: "Research Intern", company: "Example lab" }], projects: [{ name: "Report on Reflectometry" }] };
+async function setup(initial = { jobs: [{ title: "Research Intern", company: "Example lab" }], projects: [{ name: "Report on Reflectometry" }] }) {
+  let stored = structuredClone(initial);
   const writes = [];
   const portfolioService = new PortfolioService({
     store: new RedisPortfolioStore({
@@ -243,4 +243,142 @@ test("legacy admin saves retain omitted authors by ID, explicit clears work and 
   preserved.projects[0].authors = [];
   const cleared = JSON.parse((await admin(event("PUT", preserved))).body);
   assert.deepEqual(cleared.projects[0].authors, []);
+});
+
+test("author profiles round-trip in byline order with ordered, trimmed links and intact project metadata", async () => {
+  const { admin, publicHandler, event, getStored } = await setup();
+  const body = JSON.parse((await admin(event("GET"))).body);
+  const project = body.projects[0];
+  assert.equal(Object.hasOwn(project, "authorProfiles"), false);
+  project.authors = ["First Author", " Second Author ", "Third Author"];
+  project.collaborators = ["Separate Collaborator"];
+  project.links = ["/paper.pdf"];
+  project.authorProfiles = [
+    { name: "Second Author ", links: [{ label: " ORCID ", url: " https://orcid.example.org/id " }] },
+    { name: "First Author", links: [
+      { label: "Personal site", url: "https://first.example.org/" },
+      { label: "University", url: "http://university.example.org/first" }
+    ] },
+    { name: "Third Author", links: [] }
+  ];
+
+  const put = await admin(event("PUT", body));
+  assert.equal(put.statusCode, 200);
+  const saved = JSON.parse(put.body);
+  assert.deepEqual(saved.projects[0].authorProfiles, [
+    project.authorProfiles[1],
+    { name: "Second Author", links: [{ label: "ORCID", url: "https://orcid.example.org/id" }] }
+  ]);
+  for (const field of ["id", "authors", "collaborators", "links"]) {
+    assert.deepEqual(saved.projects[0][field], project[field]);
+  }
+  assert.deepEqual(saved, getStored());
+  assert.deepEqual(JSON.parse((await admin(event("GET"))).body), saved);
+  assert.deepEqual(JSON.parse((await publicHandler({ httpMethod: "GET" })).body), saved);
+});
+
+test("legacy saves retain author links by project ID and byline edits retain only matching profiles", async () => {
+  const profiles = [
+    { name: "First Author", links: [{ label: "Site", url: "https://first.example.org/" }] },
+    { name: "Second Author", links: [{ label: "Site", url: "https://second.example.org/" }] }
+  ];
+  const { admin, event, writes } = await setup({
+    projects: [{ id: "paper-one", name: "Paper", authors: ["First Author", "Second Author"], authorProfiles: profiles }]
+  });
+  const legacy = JSON.parse((await admin(event("GET"))).body);
+  delete legacy.projects[0].authorProfiles;
+  delete legacy.projects[0].authors;
+  legacy.projects[0].name = "Renamed paper";
+  const put = await admin(event("PUT", legacy));
+  assert.equal(put.statusCode, 200);
+  assert.deepEqual(JSON.parse(put.body).projects[0], {
+    ...legacy.projects[0], authors: ["First Author", "Second Author"], authorProfiles: profiles
+  });
+
+  legacy.projects[0].authors = ["New Author", "Second Author"];
+  legacy.projects.push({ id: "paper-two", name: "New paper", authors: ["First Author"], collections: [] });
+  const edited = await admin(event("PUT", legacy));
+  assert.equal(edited.statusCode, 200);
+  assert.deepEqual(JSON.parse(edited.body).projects[0].authorProfiles, [profiles[1]]);
+  assert.equal(Object.hasOwn(JSON.parse(edited.body).projects[1], "authorProfiles"), false);
+
+  const idless = structuredClone(legacy);
+  delete idless.projects[0].id;
+  const rejected = await admin(event("PUT", idless));
+  assert.equal(rejected.statusCode, 400);
+  assert.match(rejected.body, /stable project IDs/);
+  assert.equal(writes.length, 2);
+
+  legacy.projects[0].authorProfiles = [];
+  const cleared = await admin(event("PUT", legacy));
+  assert.equal(cleared.statusCode, 200);
+  assert.equal(Object.hasOwn(JSON.parse(cleared.body).projects[0], "authorProfiles"), false);
+  assert.deepEqual(JSON.parse(cleared.body).projects[0].authors, legacy.projects[0].authors);
+});
+
+test("invalid author profiles fail before storage, including when matched against an inherited byline", async () => {
+  const { admin, event, writes } = await setup({
+    projects: [{ id: "paper-one", name: "Paper", authors: ["Explicit Author"], collaborators: ["Separate Collaborator"] }]
+  });
+  const body = JSON.parse((await admin(event("GET"))).body);
+  const link = { label: "Site", url: "https://example.org/" };
+  const profile = { name: "Explicit Author", links: [link] };
+  for (const [authorProfiles, expectedError] of [
+    [null, /authorProfiles must be an array/],
+    [[{}], /name must be a non-empty string/],
+    [[{ ...profile, name: "explicit author" }], /name must match/],
+    [[{ ...profile, name: "Separate Collaborator" }], /name must match/],
+    [[profile, { ...profile, name: " Explicit Author " }], /name must be unique/],
+    [[{ ...profile, links: {} }], /links must be an array/],
+    [[{ ...profile, links: [{ ...link, label: " " }] }], /label must be a non-empty string/],
+    ...["", "javascript:alert(1)", "data:text/html,test", "//example.org", "/profile", "https:///example.org",
+      "https://name:password@example.org", "https://exa\nmple.org", "https://example.org\\path"]
+      .map((url) => [[{ ...profile, links: [{ ...link, url }] }], /url must be an absolute HTTP/])
+  ]) {
+    body.projects[0].authorProfiles = authorProfiles;
+    const response = await admin(event("PUT", body));
+    assert.equal(response.statusCode, 400);
+    assert.match(response.body, expectedError);
+  }
+
+  delete body.projects[0].authors;
+  body.projects[0].authorProfiles = [{ ...profile, name: "Separate Collaborator" }];
+  const unmatched = await admin(event("PUT", body));
+  assert.equal(unmatched.statusCode, 400);
+  assert.match(unmatched.body, /name must match/);
+  assert.equal(writes.length, 0);
+
+  body.projects[0].authorProfiles = [profile];
+  const valid = await admin(event("PUT", body));
+  assert.equal(valid.statusCode, 200);
+  assert.deepEqual(JSON.parse(valid.body).projects[0].authors, ["Explicit Author"]);
+  assert.deepEqual(JSON.parse(valid.body).projects[0].authorProfiles, [profile]);
+});
+
+test("GET filters malformed stored profile data while preserving the byline and leaving storage untouched", async () => {
+  const initial = { projects: [{
+    name: "Paper",
+    authors: ["First Author", "Second Author"],
+    authorProfiles: [
+      null,
+      { name: "Uncredited Author", links: [{ label: "Site", url: "https://example.org/" }] },
+      { name: "First Author", links: [
+        { label: "Unsafe", url: "javascript:alert(1)" },
+        { label: "Homepage", url: "https://first.example.org/", privateField: "omit" }
+      ] },
+      { name: "First Author", links: [{ label: "University", url: "https://university.example.org/first" }] },
+      { name: "Second Author", links: [{ label: "", url: "https://second.example.org/" }] }
+    ]
+  }] };
+  const { admin, publicHandler, event, getStored, writes } = await setup(initial);
+  const response = await publicHandler({ httpMethod: "GET" });
+  const project = JSON.parse(response.body).projects[0];
+  assert.deepEqual(project.authors, initial.projects[0].authors);
+  assert.deepEqual(project.authorProfiles, [{ name: "First Author", links: [
+    { label: "Homepage", url: "https://first.example.org/" },
+    { label: "University", url: "https://university.example.org/first" }
+  ] }]);
+  assert.deepEqual(JSON.parse((await admin(event("GET"))).body), JSON.parse(response.body));
+  assert.deepEqual(getStored(), initial);
+  assert.equal(writes.length, 0);
 });

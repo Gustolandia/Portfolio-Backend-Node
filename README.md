@@ -10,6 +10,7 @@ Small Netlify Functions backend for a React academic portfolio website. It serve
 - [Admin Endpoints](#admin-endpoints)
 - [Portfolio Payload Contract](#portfolio-payload-contract)
 - [Academic Metadata And Placement](#academic-metadata-and-placement)
+- [Author Profile Links](#author-profile-links)
 - [Project Layout](#project-layout)
 - [Maintenance Tools](#maintenance-tools)
 - [Environment Variables](#environment-variables)
@@ -203,7 +204,7 @@ status, programme?, degree, institution, location, grade, start, end, imageUrls,
 Projects are normalized to these fields only:
 
 ```text
-id, category, collections, featuredOrder?, outputType, status, contribution, relatedRoleIds, authors, name, dateOfCompletion, description, imageUrls, imageTitles, imageDescriptions, imageBackupDescriptions, affiliations, collaborators, skills, links, linksTitles, linksDescriptions, linksBackupDescriptions
+id, category, collections, featuredOrder?, outputType, status, contribution, relatedRoleIds, authors, authorProfiles?, name, dateOfCompletion, description, imageUrls, imageTitles, imageDescriptions, imageBackupDescriptions, affiliations, collaborators, skills, links, linksTitles, linksDescriptions, linksBackupDescriptions
 ```
 
 Missing string fields become `""`, missing array fields become `[]`, and unsupported rich-item fields are discarded. Jobs and education are sorted by latest `end` date first, falling back to `start`. Projects are sorted by latest `dateOfCompletion` first.
@@ -402,6 +403,46 @@ The exact independently approved candidate was applied once after successful
 publication, with complete byte-exact backups, collections-only raw/public
 readback and a zero-extra-write repeat. All fifteen projects now have the reviewed
 memberships; no other content or media changed.
+
+## Author Profile Links
+
+Each project can include an optional `authorProfiles` array. The public GET,
+admin GET, and successful admin PUT return profiles in byline order and links
+in the order supplied for each author.
+
+```json
+{
+  "authors": ["First Author", "Second Author"],
+  "authorProfiles": [
+    {
+      "name": "Second Author",
+      "links": [
+        { "label": "Personal website", "url": "https://example.org/second-author" },
+        { "label": "University profile", "url": "https://university.example.org/second-author" }
+      ]
+    }
+  ]
+}
+```
+
+Profile names match the explicit byline by case-sensitive equality after
+trimming surrounding whitespace. Use one profile per name. The backend trims
+labels and URL strings and requires nonempty labels and absolute HTTP(S) URLs
+without credentials, backslashes, or control characters. It omits profiles
+with no links and omits `authorProfiles` when no linked author remains.
+
+Admin PUT replaces the profiles when the field is supplied. Send
+`authorProfiles: []` to clear every author link on the project. Older saves that
+omit `authorProfiles` retain stored profiles by stable project ID for each
+name still in the byline. A byline edit automatically removes profiles for
+departing names on such saves. Saves with explicit profiles must send names
+that match the supplied or retained byline. When linked authors are stored,
+an ID-less project save must supply `authorProfiles` explicitly.
+
+Release the backward-compatible backend before enabling author link editing
+in the frontend. The schema works with existing stored data and requires no
+Redis migration or environment settings. Verify the new release with a
+public read and compare the legacy payload with the pre-release read.
 
 ## Project Layout
 

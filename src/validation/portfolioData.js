@@ -12,6 +12,7 @@ import {
   normalizeResearch
 } from "./academicMetadata.js";
 import { isSafePublicUrl, normalizePublicUrl } from "./publicUrl.js";
+import { normalizeAuthorProfiles, validateAuthorProfiles } from "./authorProfiles.js";
 import { normalizeSkills } from "../content/skillAliases.js";
 
 export const PAGE_KEYS = Object.freeze([
@@ -69,6 +70,7 @@ export const PROJECT_FIELDS = Object.freeze([
   "contribution",
   "relatedRoleIds",
   "authors",
+  "authorProfiles",
   "name",
   "dateOfCompletion",
   "description",
@@ -106,7 +108,7 @@ const ARRAY_FIELDS = new Set([
 ]);
 
 const REQUIRED_TOP_LEVEL_KEYS = Object.freeze(["pages", "jobs", "education", "projects"]);
-const OPTIONAL_RICH_FIELDS = new Set(["featuredOrder", "programme"]);
+const OPTIONAL_RICH_FIELDS = new Set(["featuredOrder", "programme", "authorProfiles"]);
 const TOP_LEVEL_KEYS = Object.freeze([...REQUIRED_TOP_LEVEL_KEYS, "profile", "research"]);
 const ID_PATTERN = /^[a-z\d][a-z\d._:-]{0,127}$/i;
 const OPEN_ENDED_DATE_VALUES = new Set(["current", "now", "ongoing", "present"]);
@@ -230,10 +232,11 @@ export function normalizeContentArray(value) {
  * featuredOrder is an input-only clear command, not a response value.
  * Project collections default to [], trim labels, remove blank/duplicate exact
  * labels, and preserve case and first-occurrence order without classification.
+ * Author profiles follow byline order and are omitted without valid links.
  *
  * @param {unknown} value Candidate rich portfolio item.
  * @param {readonly string[]} allowedFields Field names to keep.
- * @returns {Record<string, string | string[] | number>} Safe rich item.
+ * @returns {Record<string, string | string[] | number | import('./authorProfiles.js').AuthorProfile[]>} Safe rich item.
  */
 export function normalizeRichItem(value, allowedFields) {
   const source = isObject(value) ? value : {};
@@ -293,7 +296,12 @@ export function normalizeRichItem(value, allowedFields) {
     );
   }
 
-  return normalizeAcademicItem(source, normalizedItem);
+  const item = normalizeAcademicItem(source, normalizedItem);
+  if (allowedFields.includes("authorProfiles")) {
+    const authorProfiles = normalizeAuthorProfiles(source.authorProfiles, normalizedItem.authors);
+    if (authorProfiles.length) return { ...item, authorProfiles };
+  }
+  return item;
 }
 
 function parseSortableDate(value) {
@@ -343,7 +351,7 @@ function sortByLatestDate(items, dateFields) {
  * @param {unknown} value Candidate rich item array.
  * @param {readonly string[]} allowedFields Field names to keep.
  * @param {readonly string[]} dateFields Date-like fields used for ordering.
- * @returns {Record<string, string | string[] | number>[]} Normalized, chronologically sorted entries; featuredOrder does not sort the main arrays.
+ * @returns {ReturnType<typeof normalizeRichItem>[]} Normalized, chronologically sorted entries.
  */
 export function normalizeRichArray(value, allowedFields, dateFields = []) {
   if (!Array.isArray(value)) {
@@ -491,6 +499,9 @@ function validateRichMetadata(value, key, errors) {
       if (Object.hasOwn(item, "authors") &&
           (!Array.isArray(item.authors) || !item.authors.every((author) => typeof author === "string"))) {
         errors.push(`${path}.authors must be an ordered array of strings.`);
+      }
+      if (Object.hasOwn(item, "authorProfiles")) {
+        validateAuthorProfiles(item.authorProfiles, item.authors, `${path}.authorProfiles`, errors);
       }
       if (Object.hasOwn(item, "relatedRoleIds") &&
           (!Array.isArray(item.relatedRoleIds) || !item.relatedRoleIds.every((id) => typeof id === "string" && ID_PATTERN.test(id)))) {
