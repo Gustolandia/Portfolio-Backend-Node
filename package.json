@@ -31,6 +31,6 @@
   "dependencies": {
     "@upstash/redis": "^1.34.3",
     "bcryptjs": "^2.4.3",
-    "jose": "^5.9.6"
+    "jose": "^6.2.19"
   }
 }

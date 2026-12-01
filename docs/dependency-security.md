@@ -1,9 +1,41 @@
 # Backend Dependency Security Review
 
+## 2026-12-01 Review
+
+The full npm audit reported zero known vulnerabilities before and after the
+update. GitHub's advisory database returned no matches for the exact locked
+versions, and npm reported no deprecations. Repository-specific Dependabot
+alerts were disabled when checked.
+
+The JWT library `jose` moved from `5.10.0` to `6.2.19` because upstream
+ended security support for 5.x on 2026-04-30. This is a direct dependency
+update with the other three locked versions preserved. The backend already
+uses ESM and passes byte-array HMAC keys to `SignJWT` and `jwtVerify`,
+which work with the 6.x Web Crypto implementation on the supported Node
+runtimes. [Upstream security policy](https://github.com/panva/jose/security/policy)
+and [end-of-life announcement](https://github.com/panva/jose/discussions/790).
+
+A clean `npm ci` completed without dependency warnings. The installed tree
+contained four third-party packages, and `npm audit signatures` verified
+registry signatures for all four. All 338 tests passed on Node 20.20.2 and
+24.19.0, and 102 tracked JavaScript files passed `node --check`. The new
+regression test checks the existing HS256 bearer and cookie formats using
+Node's independent HMAC implementation. A separate local check verified
+synthetic tokens issued by the previous 5.x backend against 6.x, including
+the cookie session's CSRF token. Auth code and signing configuration
+remain in place.
+
+Netlify retains `npm test` as its build gate and esbuild as the functions
+bundler. For a release, run a clean-checkout Netlify build and compare the
+complete public JSON before and after deployment. Exercise signed-out
+admin protection and CORS with read-only requests.
+
+## 2026-10-16 Review
+
 Reviewed on 2026-10-16 following the owner's request to address dependency
 security warnings without breaking frontend/backend behavior.
 
-## Findings
+### Findings
 
 The fresh **full dependency-tree** `npm audit --json` reported **zero known
 vulnerabilities**, including zero informational, low, moderate, high and critical
@@ -25,7 +57,7 @@ by itself, evidence of a vulnerability. No forced blanket fix, severity filter,
 advisory suppression or override was used to manufacture a clean result.
 The frontend has a separate dependency tree and its own coordinated review.
 
-## Repeatable Checks
+### Repeatable Checks
 
 Run from the repository root:
 
@@ -65,7 +97,7 @@ tools and the convenience `npx netlify-cli` development command are separately
 managed/transient tools, not hidden project dependencies included in this count.
 No extra CLI dependency was added merely to inflate or change the audit result.
 
-## Behavioral Boundaries
+### Behavioral Boundaries
 
 Public/admin endpoint paths and response shapes, secure HttpOnly sessions,
 exact-origin credentialed admin CORS, public GET CORS, CSRF, login throttling,
@@ -87,7 +119,7 @@ Local clean-install, full checks and deployed verification are recorded below
 only after they complete. No signed-in UI upload/save is repeated by this
 dependency-only maintenance release.
 
-## Local Verification
+### Local Verification
 
 The review used Node **24.19.0** and npm **11.17.0** locally. `npm ci` installed
 the exact four locked third-party packages successfully, with no package or
@@ -104,7 +136,7 @@ distinct skills across 566 occurrences. Private before/after snapshots, full
 audit JSON and installed-tree reports stay outside commits. Deployed verification
 is recorded separately after the Git-based release is published.
 
-## Final Production Recheck
+### Final Production Recheck
 
 On 2026-10-16, a subsequent clean install again produced no deprecation or peer
 warnings. None of the four exact locked versions had a registry deprecation
@@ -132,7 +164,7 @@ tests. Browser authentication, saves and uploads are separate checks and must
 not be inferred from these HTTP results. Private receipts record their actual
 outcomes when performed. No private backup or credential belongs in Git.
 
-## Signed-In Production Verification
+### Signed-In Production Verification
 
 After the owner signed in on 2026-10-16, a new complete raw Redis backup and
 public snapshot were captured and read back before testing. An offline preview
@@ -171,7 +203,7 @@ private fixtures, screenshots, backups and receipts remain ignored and excluded
 from commits and deployment inputs. These observations verify the tested flows,
 not every browser, future service state or untested upload format.
 
-### Authorized Test-Asset Cleanup
+#### Authorized Test-Asset Cleanup
 
 The owner subsequently authorized removal of exactly those three latest QA
 uploads, not older test assets or real website media. A new complete raw/public
