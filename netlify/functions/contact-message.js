@@ -1,14 +1,25 @@
+import isEmail from "validator/lib/isEmail.js";
 import { contactRateLimitKey, createContactRateLimiter } from "../../src/contact/contactRateLimiter.js";
 import { getHeader } from "../../src/http/headers.js";
 import { getMethod } from "../../src/http/request.js";
 
 const TURNSTILE_SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+const RESEND_EMAIL_URL = "https://api.resend.com/emails";
 const POSTMAIL_URL = "https://postmail.invotes.com/send";
+const CONTACT_RECIPIENT = "pedrorig@tcd.ie";
 const ALLOWED_METHODS = "POST, OPTIONS";
 const ALLOWED_REQUEST_HEADERS = "content-type";
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_BODY_BYTES = 20_000;
 const ALLOWED_FIELDS = new Set(["subject", "email", "message", "turnstileToken"]);
+const HEADER_CONTROLS = /[\u0000-\u001f\u007f\u2028\u2029]/u;
+
+function isContactAddress(address) {
+  return !HEADER_CONTROLS.test(address) && isEmail(address, {
+    allow_utf8_local_part: false,
+    require_tld: true
+  });
+}
 
 const DEFAULT_CONTACT_ORIGINS = Object.freeze([
   "http://localhost:3000",
@@ -120,10 +131,9 @@ function validatePayload(payload) {
   if (
     subject.length < 1 ||
     subject.length > 200 ||
-    /[\r\n]/.test(subject) ||
-    email.length < 3 ||
-    email.length > 320 ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+    HEADER_CONTROLS.test(payload.subject) ||
+    HEADER_CONTROLS.test(payload.email) ||
+    !isContactAddress(email) ||
     message.length < 1 ||
     message.length > 5_000 ||
     turnstileToken.length < 1 ||
@@ -150,15 +160,13 @@ function configuredTurnstile() {
   return { secret, action, hostnames: new Set(hostnames) };
 }
 
-async function fetchWithTimeout(fetchImpl, url, options) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-
-  try {
-    return await fetchImpl(url, { ...options, signal: controller.signal });
-  } finally {
-    clearTimeout(timeout);
-  }
+async function fetchProviderJson(fetchImpl, url, options) {
+  const providerResponse = await fetchImpl(url, {
+    ...options,
+    redirect: "error",
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  });
+  return providerResponse?.ok === true ? providerResponse.json() : null;
 }
 
 async function verifyTurnstile({ fetchImpl, token, configuration }) {
@@ -166,10 +174,10 @@ async function verifyTurnstile({ fetchImpl, token, configuration }) {
     secret: configuration.secret,
     response: token
   });
-  let providerResponse;
+  let result;
 
   try {
-    providerResponse = await fetchWithTimeout(fetchImpl, TURNSTILE_SITEVERIFY_URL, {
+    result = await fetchProviderJson(fetchImpl, TURNSTILE_SITEVERIFY_URL, {
       method: "POST",
       headers: {
         "Content-Type": "application/x-www-form-urlencoded"
@@ -180,27 +188,25 @@ async function verifyTurnstile({ fetchImpl, token, configuration }) {
     return { ok: false, providerFailure: true };
   }
 
-  if (!providerResponse || providerResponse.ok !== true || typeof providerResponse.json !== "function") {
+  if (typeof result?.success !== "boolean") {
     return { ok: false, providerFailure: true };
   }
 
-  let result;
-  try {
-    result = await providerResponse.json();
-  } catch {
+  const errorCodes = result["error-codes"];
+  if (Array.isArray(errorCodes) &&
+      errorCodes.some((code) => ["missing-input-secret", "invalid-input-secret", "internal-error"].includes(code))) {
     return { ok: false, providerFailure: true };
   }
-
   const hostname = typeof result?.hostname === "string"
     ? result.hostname.trim().toLowerCase()
     : "";
   const action = typeof result?.action === "string" ? result.action.trim() : "";
-  const hasProviderErrors = Object.hasOwn(result || {}, "error-codes") && (
-    !Array.isArray(result["error-codes"]) || result["error-codes"].length > 0
+  const hasProviderErrors = Object.hasOwn(result, "error-codes") && (
+    !Array.isArray(errorCodes) || errorCodes.length > 0
   );
 
   if (
-    result?.success !== true ||
+    !result.success ||
     hasProviderErrors ||
     !hostname ||
     !configuration.hostnames.has(hostname) ||
@@ -212,22 +218,58 @@ async function verifyTurnstile({ fetchImpl, token, configuration }) {
   return { ok: true, providerFailure: false };
 }
 
-async function sendPostmail({ fetchImpl, subject, email, message, accessToken }) {
+function configuredDelivery() {
+  const provider = process.env.CONTACT_MAIL_PROVIDER?.trim() || "postmail";
+  if (provider === "postmail") {
+    const accessToken = process.env.POSTMAIL_ACCESS_TOKEN?.trim();
+    return accessToken ? { provider, accessToken } : null;
+  }
+  if (provider === "resend") {
+    const apiKey = process.env.RESEND_API_KEY?.trim();
+    const from = process.env.CONTACT_MAIL_FROM?.trim();
+    return apiKey && from && isContactAddress(from) ? { provider, apiKey, from } : null;
+  }
+  return null;
+}
+
+async function sendResend({ fetchImpl, subject, email, message, delivery }) {
+  const body = {
+    from: delivery.from,
+    to: [CONTACT_RECIPIENT],
+    reply_to: email,
+    subject,
+    text: `From: ${email}\n\n${message}`
+  };
+
+  try {
+    const result = await fetchProviderJson(fetchImpl, RESEND_EMAIL_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${delivery.apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(body)
+    });
+
+    return typeof result?.id === "string" && result.id.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function sendPostmail({ fetchImpl, subject, email, message, delivery }) {
   const body = new URLSearchParams({
-    access_token: accessToken,
+    access_token: delivery.accessToken,
     subject,
     text: `From: ${email}. Message: ${message}`
   });
-
   try {
-    const providerResponse = await fetchWithTimeout(fetchImpl, POSTMAIL_URL, {
+    const providerResponse = await fetchImpl(POSTMAIL_URL, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded"
-      },
-      body: body.toString()
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
-
     return providerResponse?.ok === true;
   } catch {
     return false;
@@ -288,6 +330,13 @@ export function createHandler({
       return errorResponse(event, 400, "Invalid request");
     }
 
+    const turnstile = configuredTurnstile();
+    const delivery = configuredDelivery();
+    if (!turnstile || !delivery || typeof fetchImpl !== "function") {
+      logger.error?.("Contact message configuration is incomplete");
+      return errorResponse(event, 503, "Service unavailable");
+    }
+
     let rateLimitResult;
     try {
       rateLimitResult = await rateLimiter.consume(contactRateLimitKey(event));
@@ -300,13 +349,6 @@ export function createHandler({
       return errorResponse(event, 429, "Too many requests", {
         "Retry-After": String(rateLimitResult.retryAfterSeconds || 900)
       });
-    }
-
-    const turnstile = configuredTurnstile();
-    const accessToken = process.env.POSTMAIL_ACCESS_TOKEN?.trim();
-    if (!turnstile || !accessToken || typeof fetchImpl !== "function") {
-      logger.error?.("Contact message configuration is incomplete");
-      return errorResponse(event, 503, "Service unavailable");
     }
 
     const verification = await verifyTurnstile({
@@ -324,14 +366,15 @@ export function createHandler({
       return errorResponse(event, 400, "Unable to verify request");
     }
 
-    if (!(await sendPostmail({
+    const send = delivery.provider === "resend" ? sendResend : sendPostmail;
+    if (!(await send({
       fetchImpl,
       subject: payload.subject,
       email: payload.email,
       message: payload.message,
-      accessToken
+      delivery
     }))) {
-      logger.error?.("Postmail delivery failed");
+      logger.error?.("Contact email provider rejected or did not confirm the request");
       return errorResponse(event, 502, "Service unavailable");
     }
 

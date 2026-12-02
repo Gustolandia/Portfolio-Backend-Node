@@ -46,20 +46,18 @@ The public contact form sends JSON only:
 }
 ```
 
-The backend accepts exactly those four string fields. `subject` is 1-200 characters, `email` is 3-320 characters and must have a basic address shape, `message` is 1-5,000 characters, and `turnstileToken` is 1-2,048 characters. Requests must use `Content-Type: application/json`; invalid input, unapproved origins, missing/expired/replayed/invalid Turnstile tokens, and hostname/action mismatches receive generic visitor-safe errors.
+The backend accepts exactly those four string fields. `subject` is 1–200 characters, `email` is a single valid mailbox address, `message` is 1–5,000 characters, and `turnstileToken` is 1–2,048 characters. Requests use `Content-Type: application/json`. Invalid input, unapproved origins, invalid or replayed tokens, and hostname or action mismatches receive generic errors.
 
 CORS is limited to `CONTACT_ALLOWED_ORIGINS` plus the known portfolio origins; there is no wildcard response. Preflight permits only `POST` and `Content-Type`. The function applies an IP-only five-request/15-minute rate limit (Redis-backed when the existing Upstash variables are configured, otherwise per warm function instance). Message content is never used as a rate-limit key.
 
-Turnstile is verified server-side at Cloudflare Siteverify before the backend sends the compatible Postmail payload. `TURNSTILE_SECRET_KEY` and `POSTMAIL_ACCESS_TOKEN` are backend-only Netlify variables and are never returned to the browser or logged. Successful requests return `200 {"ok":true}`; rate limits return `429`, provider/delivery failures return a generic `502`, and incomplete backend configuration fails closed with a generic `503`.
+The backend checks Cloudflare Siteverify before contacting the configured mail provider. In Resend mode, it sends plain-text email to `pedrorig@tcd.ie` and uses the visitor's validated address as Reply-To. The existing Postmail configuration remains selected until an explicit cutover. Provider acceptance returns `200 {"ok":true}`. Rate limits return `429`, provider failures return `502`, and incomplete backend configuration returns `503`.
 
 Cloudflare and Netlify setup is owner-controlled:
 
 1. In Cloudflare Turnstile, create a Free managed widget and add the exact frontend hostnames that may render it, including the production custom domains and the Netlify preview/production hostname used by the portfolio. Add `localhost` only for local testing.
 2. Configure the frontend widget action as `contact_message` and keep the backend `TURNSTILE_EXPECTED_ACTION` value identical. The backend requires an exact action and an exact hostname returned by Siteverify.
-3. Add these variables to the Netlify backend site, without committing them: `TURNSTILE_SECRET_KEY`, `TURNSTILE_EXPECTED_ACTION`, `TURNSTILE_ALLOWED_HOSTNAMES`, `POSTMAIL_ACCESS_TOKEN`, and `CONTACT_ALLOWED_ORIGINS`.
-4. After the frontend is migrated to this endpoint, remove `REACT_APP_ACCESS_TOKEN` from the frontend environment and rebuild. It must not remain in frontend-accessible configuration. The Cloudflare site key is public widget configuration; the Turnstile secret and Postmail access token are not.
-
-This repository does not create the Cloudflare account/widget or set Netlify secrets. The frontend migration should replace the direct `https://postmail.invotes.com/send` request with this endpoint, send the four JSON fields above, and treat any non-2xx response as a generic delivery failure.
+3. Configure the backend Netlify site with `TURNSTILE_SECRET_KEY`, `TURNSTILE_EXPECTED_ACTION`, `TURNSTILE_ALLOWED_HOSTNAMES`, and `CONTACT_ALLOWED_ORIGINS`. For the TCD cutover, set `CONTACT_MAIL_FROM` to an address on a verified Resend domain, install the domain-scoped sending key as `RESEND_API_KEY`, and then select `CONTACT_MAIL_PROVIDER=resend`.
+4. Configure the public widget site key as `REACT_APP_TURNSTILE_SITE_KEY` on the frontend and redeploy. Keep the delivery credentials and Turnstile secret in the backend Functions scope.
 
 ## Contact Message Runbook
 
@@ -552,12 +550,14 @@ IMAGEKIT_SNIPPETS_FOLDER=/Portfolio-Website/Snippets
 TURNSTILE_SECRET_KEY=replace-with-cloudflare-turnstile-secret-key
 TURNSTILE_EXPECTED_ACTION=contact_message
 TURNSTILE_ALLOWED_HOSTNAMES=localhost,gustavopedroricou.netlify.app,gustavopedroricou.com,www.gustavopedroricou.com
-POSTMAIL_ACCESS_TOKEN=replace-with-postmail-access-token
+CONTACT_MAIL_FROM=portfolio@example.com
+CONTACT_MAIL_PROVIDER=resend
+RESEND_API_KEY=replace-with-resend-sending-key
 ```
 
 `FRONTEND_ORIGIN` controls CORS. If it is not set, the function returns `Access-Control-Allow-Origin: *`.
 
-`CONTACT_ALLOWED_ORIGINS` is a comma-separated allowlist used only by the public contact-message endpoint; it never falls back to a wildcard. `TURNSTILE_SECRET_KEY` and `POSTMAIL_ACCESS_TOKEN` are required backend-only secrets. `TURNSTILE_EXPECTED_ACTION` and `TURNSTILE_ALLOWED_HOSTNAMES` are required exact Siteverify expectations and must match the Cloudflare widget/dashboard setup. Do not expose any of these backend variables through the frontend build.
+`CONTACT_ALLOWED_ORIGINS` is a comma-separated allowlist for the public contact-message endpoint. `TURNSTILE_SECRET_KEY` and `RESEND_API_KEY` are backend-only secrets. `TURNSTILE_EXPECTED_ACTION` and `TURNSTILE_ALLOWED_HOSTNAMES` must match Siteverify's action and hostname. `CONTACT_MAIL_FROM` is the configured sender on a verified Resend domain. The legacy `postmail` mode uses `POSTMAIL_ACCESS_TOKEN` until the cutover.
 
 `AUTH_JWT_SECRET` and `ADMIN_API_KEY` are not needed for public GET requests. They are used to protect future non-GET operations.
 
