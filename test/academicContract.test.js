@@ -143,6 +143,7 @@ test("all supported category/status/output enums persist and invalid writes are 
   }
   for (const status of PROJECT_STATUSES) {
     assert.equal(validateCompletePortfolioPayload(payload({ projects: [{ status }] })).valid, true);
+    assert.equal(normalizePortfolioData({ projects: [{ status }] }).projects[0].status, status);
   }
   for (const status of EDUCATION_STATUSES) {
     assert.equal(normalizePortfolioData({ education: [{ status }] }).education[0].status, status);
@@ -196,6 +197,9 @@ test("thesis status uses the shared optional enum and rejects unsupported saves"
   const invalid = validateCompletePortfolioPayload(payload({ research: { thesisStatus: "published" } }));
   assert.equal(invalid.valid, false);
   assert.ok(invalid.errors.some((error) => error.includes("research.thesisStatus")));
+  const submitted = validateCompletePortfolioPayload(payload({ research: { thesisStatus: "submitted" } }));
+  assert.equal(submitted.valid, false);
+  assert.ok(submitted.errors.some((error) => error.includes("research.thesisStatus")));
 });
 
 test("explicit null profile/research normalizes to empty singleton fields without legacy defaults", () => {

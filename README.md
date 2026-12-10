@@ -285,9 +285,11 @@ Placement and output fields use these exact values:
 | `jobs.category` | `research`, `industry`, `teaching` | Approved title rule, otherwise `industry` |
 | `projects.category` | `research`, `software`, `data`, `coursework`, `other` | Approved report names, otherwise `other` |
 | `projects.outputType` | `""`, `report`, `preprint`, `manuscript`, `article`, `dataset`, `software`, `other` | Approved reports use `report`; otherwise `""` |
-| `projects.status` | `""`, `in-progress`, `in-preparation`, `preprint`, `published`, `completed` | Approved reports use `completed`; otherwise `""` |
+| `projects.status` | `""`, `in-progress`, `in-preparation`, `preprint`, `submitted`, `published`, `completed` | Approved reports use `completed`; otherwise `""` |
 | `education.status` | `in-progress`, `completed`, `not-completed`, `""` | `""` |
 | `research.thesisStatus` | `""`, `in-progress`, `in-preparation`, `completed` | Absent research object uses `in-progress`; otherwise `""` |
+
+Use `projects[].status: "submitted"` once a research manuscript has been sent to a journal. Keep the existing output type and any public preprint links. The admin PUT and both portfolio GET endpoints preserve the exact status value.
 
 `projects.contribution` is a string, defaulting to `""`. `projects.relatedRoleIds` is an ordered string array, defaulting to `[]`; each ID must reference a job in the same complete PUT payload. Remove/update these references when deleting a related role. Duplicate references are normalized once in first-occurrence order. Invalid supplied enum values, duplicate IDs, malformed relationship arrays and dangling relationships return 400 with the existing admin CORS headers.
 

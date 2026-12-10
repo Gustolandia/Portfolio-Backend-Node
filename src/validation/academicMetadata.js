@@ -19,7 +19,7 @@ export const PROJECT_OUTPUT_TYPES = Object.freeze([
   "", "report", "preprint", "manuscript", "article", "dataset", "software", "other"
 ]);
 export const PROJECT_STATUSES = Object.freeze([
-  "", "in-progress", "in-preparation", "preprint", "published", "completed"
+  "", "in-progress", "in-preparation", "preprint", "submitted", "published", "completed"
 ]);
 export const THESIS_STATUSES = Object.freeze([
   "", "in-progress", "in-preparation", "completed"

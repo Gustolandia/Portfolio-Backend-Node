@@ -91,6 +91,29 @@ test("academic PUT persists metadata and IDs, then public GET returns the saved 
   assert.equal(publicResponse.headers["Set-Cookie"], undefined);
 });
 
+test("submitted project status survives authenticated PUT and both GET endpoints", async () => {
+  const { admin, publicHandler, event, getStored, writes } = await setup({
+    projects: [
+      { id: "journal-manuscript", name: "Journal manuscript", category: "research",
+        outputType: "manuscript", status: "in-preparation",
+        authors: ["Example Author"], links: ["https://example.org/preprint"] },
+      { id: "other-paper", name: "Other paper", category: "research",
+        outputType: "preprint", status: "preprint" }
+    ]
+  });
+  const expected = JSON.parse((await admin(event("GET"))).body);
+  expected.projects[0].status = "submitted";
+  assert.equal(validateCompletePortfolioPayload(expected).valid, true);
+
+  const response = await admin(event("PUT", expected));
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(JSON.parse(response.body), expected);
+  assert.deepEqual(getStored(), expected);
+  assert.deepEqual(JSON.parse((await admin(event("GET"))).body), expected);
+  assert.deepEqual(JSON.parse((await publicHandler({ httpMethod: "GET" })).body), expected);
+  assert.equal(writes.length, 1);
+});
+
 test("clearing current residence persists without changing historical locations or other content", async () => {
   const { admin, publicHandler, event, getStored } = await setup();
   const initial = JSON.parse((await admin(event("GET"))).body);
